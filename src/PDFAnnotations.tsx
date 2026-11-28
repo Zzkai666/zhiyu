@@ -11,14 +11,15 @@ export function DrawingTools({value,change,selecting=true}:{value:DrawingTool;se
    <button key={label} className="icon" title={label} aria-label={label} aria-pressed={value===id&&(id!==null||selecting)} onClick={()=>change(value===id?null:id)}><Icon size={17}/></button>)}
  </div>;
 }
-export function SelectionPalette({point,choose,annotate,task,word}:{point:{x:number;y:number};choose:(kind:'highlight'|'underline',color:Mark['color'])=>void;annotate:()=>void;task?:()=>void;word?:{save:()=>void;busy:boolean}}){
+export function SelectionPalette({point,choose,annotate,task,word,read}:{point:{x:number;y:number};choose:(kind:'highlight'|'underline',color:Mark['color'])=>void;annotate:()=>void;task?:()=>void;word?:{save:()=>void;busy:boolean};read?:()=>void}){
  const [kind,setKind]=useState<'highlight'|'underline'>('highlight');
  return <div className="selection-palette" role="toolbar" aria-label="选区标注" style={{left:Math.max(12,Math.min(innerWidth-285,point.x)),top:Math.max(12,Math.min(innerHeight-102,point.y))}} onPointerDown={e=>e.preventDefault()}>
   <div className="selection-swatches">{Object.entries(colors).map(([id,[name,tone]])=><button key={id} aria-label={name+'标记选区'} title={name} style={{background:tone}} onClick={()=>choose(kind,id as Mark['color'])}/>)}</div>
   <div><button aria-label="选区高亮模式" aria-pressed={kind==='highlight'} onClick={()=>setKind('highlight')}><Highlighter size={16}/></button>
   <button aria-label="选区下划线模式" aria-pressed={kind==='underline'} onClick={()=>setKind('underline')}><Underline size={16}/></button>
   <button aria-label="给选区添加注释" title="添加注释" onClick={annotate}><StickyNote size={16}/></button>
-  {word&&<button className="selection-word" aria-label="收录生词" title="保存选中的词和原文出处" disabled={word.busy} onClick={word.save}><BookPlus size={15}/><span>{word.busy?'保存中':'生词'}</span></button>}
+  {word&&<button className="selection-word" aria-label="收录生词" title="预览选词与论文原句" disabled={word.busy} onClick={word.save}><BookPlus size={15}/><span>{word.busy?'保存中':'生词'}</span></button>}
+  {read&&<button className="selection-word" onClick={read}>精读</button>}
   {task&&<button aria-label="从选区创建研究任务" title="创建研究任务" onClick={task}>待办</button>}
   </div>
  </div>;

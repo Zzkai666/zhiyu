@@ -8,11 +8,33 @@ import {AzhiMascot} from './Brand';
 import {DeskArt,PaperCover,DateStamp} from './Journal';
 import { Empty, Modal } from './ui';
 
-export function Home({papers,open,navigate,importPDF,guide,dates,tasks,focus,shortcuts}:{papers:Paper[];open:(p:Paper)=>void;navigate:()=>void;importPDF:()=>void;guide?:()=>void;dates:ReactNode;tasks:ReactNode;focus:ReactNode;shortcuts:ReactNode}){
+export function Home({papers,open,navigate,importPDF,guide,dates,tasks,focus,shortcuts,learning}:{papers:Paper[];open:(p:Paper)=>void;navigate:()=>void;importPDF:()=>void;guide?:()=>void;dates:ReactNode;tasks:ReactNode;focus:ReactNode;shortcuts:ReactNode;learning?:ReactNode}){
  const recent=papers.filter(p=>!p.deleted&&p.readAt).toSorted((a,b)=>b.readAt.localeCompare(a.readAt)),next=recent[0]||papers.find(p=>!p.deleted);
- return <div className="workspace-page home-page"><header className="page-heading"><div><h1 aria-label="今日工作台">今天，从这里开始</h1><p className="home-date"><DateStamp/></p></div><DeskArt/><button className="primary" onClick={importPDF}><FileUp size={17}/>导入 PDF</button></header>
- <div className="home-journal"><div className="home-primary"><section className="resume-panel">{next&&<PaperCover paper={next} large/>}<div className="resume-copy"><div className="resume-rule"><BookOpen size={18}/><span>继续阅读</span></div>{next?<><h2>{next.title}</h2><p className="resume-author" title={next.authors}>{next.authors||'作者待补充'}{next.year?' · '+next.year:''}</p><ReadingProgress paper={next}/><div className="study-actions"><button className="primary" onClick={()=>open(next)}>继续阅读<ArrowRight size={16}/></button><button className="secondary" onClick={navigate}>打开文献库</button></div></>:<><h2>从一篇想读的论文开始。</h2><p>阅读位置和批注都留在本机，随时回来接着读。</p><div className="study-actions"><button className="primary" onClick={importPDF}>选择 PDF<ArrowRight size={16}/></button>{guide&&<button className="quiet guide-welcome" onClick={guide}><CirclePlay size={16}/>观看文献引导</button>}</div></>}</div>{!next&&<AzhiMascot className="resume-empty-art"/>}</section>{tasks}</div>
- <aside className="home-secondary" aria-label="今日提醒与接续">{dates}{focus}<section className="recent"><div className="section-heading"><h2><Clock3 size={17}/>最近阅读</h2><button className="quiet" onClick={navigate}>查看全部</button></div>{recent.length?recent.slice(0,3).map(p=><button className="recent-row" key={p.id} onClick={()=>open(p)}><FileText size={15}/><span>{p.title}</span><small>{p.page}{p.totalPages?' / '+p.totalPages:''} 页</small></button>):<p className="quiet-text">最近打开的论文会留在这里。</p>}</section>{shortcuts}</aside></div></div>
+ const resume=<section className="resume-panel">
+   {next&&<PaperCover paper={next} large/>}
+   <div className="resume-copy">
+     <div className="resume-rule"><BookOpen size={18}/><span>继续阅读</span></div>
+     {next?<><h2>{next.title}</h2><p className="resume-author" title={next.authors}>{next.authors||'作者待补充'}{next.year?' · '+next.year:''}</p><ReadingProgress paper={next}/>
+       <div className="study-actions"><button className="primary" onClick={()=>open(next)}>继续阅读<ArrowRight size={16}/></button><button className="secondary" onClick={navigate}>打开文献库</button></div>
+     </>:<><h2>从一篇想读的论文开始。</h2><p>阅读位置和批注都留在本机，随时回来接着读。</p>
+       <div className="study-actions"><button className="primary" onClick={importPDF}>选择 PDF<ArrowRight size={16}/></button>{guide&&<button className="quiet guide-welcome" onClick={guide}><CirclePlay size={16}/>观看文献引导</button>}</div>
+     </>}
+   </div>
+   {!next&&!learning&&<AzhiMascot className="resume-empty-art"/>}
+ </section>;
+ const history=<section className="recent">
+   <div className="section-heading"><h2><Clock3 size={17}/>最近阅读</h2><button className="quiet" onClick={navigate}>查看全部</button></div>
+   {recent.length?recent.slice(0,3).map(p=><button className="recent-row" key={p.id} onClick={()=>open(p)}><FileText size={15}/><span>{p.title}</span><small>{p.page}{p.totalPages?' / '+p.totalPages:''} 页</small></button>):<p className="quiet-text">最近打开的论文会留在这里。</p>}
+ </section>;
+ return <div className="workspace-page home-page">
+   <header className="page-heading">
+     <div><h1 aria-label="今日工作台">{learning?'今日工作台':'今天，从这里开始'}</h1><p className="home-date"><DateStamp/></p></div>
+     {!learning&&<DeskArt/>}
+     <button className="primary" onClick={importPDF}><FileUp size={17}/>导入 PDF</button>
+   </header>
+   {learning?<div className="home-journal home-dashboard">{resume}{dates}{tasks}{learning}{history}{focus}</div>
+     :<div className="home-journal"><div className="home-primary">{resume}{tasks}</div><aside className="home-secondary" aria-label="今日提醒与接续">{dates}{focus}{history}{shortcuts}</aside></div>}
+ </div>;
 }
 
 type Props = { papers: Paper[]; open: (p: Paper,page?:number,review?:boolean) => void; onUpdate: (p: Paper) => void; importPDF: () => void; dropPDF: (files:File[])=>void; importing: boolean; report: (text: string) => void };

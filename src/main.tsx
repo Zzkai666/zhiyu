@@ -6,6 +6,8 @@ import './workbench.css';
 import './library-workflow.css';
 import './journal-detail.css';
 import './brand.css';
+import './workbench-violet.css';
+import './violet-layout.css';
 
 initWorkbenchAppearance();
 createRoot(document.getElementById('root')!).render(<App />);

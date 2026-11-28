@@ -115,7 +115,28 @@ func TestSchema12BackupPreservesOldReadingAndQueuesMissingWork(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = db.Exec("DROP TABLE translation_connections; DROP TABLE paper_jobs; DROP TABLE codex_connection; PRAGMA user_version=11"); e != nil {
+	if _, e = db.Exec(`
+		DROP TABLE wordbook_items;
+		DROP TABLE wordbooks;
+		ALTER TABLE words DROP COLUMN archived;
+		ALTER TABLE words DROP COLUMN personal_note;
+		ALTER TABLE words DROP COLUMN favorite;
+		DROP TABLE word_review_history;
+		DROP TABLE word_occurrences;
+		DROP INDEX words_normalized;
+		ALTER TABLE words DROP COLUMN ai_profile;
+		ALTER TABLE words DROP COLUMN collocations_model;
+		ALTER TABLE words DROP COLUMN part_of_speech_model;
+		ALTER TABLE words DROP COLUMN meaning_model;
+		ALTER TABLE words DROP COLUMN collocations;
+		ALTER TABLE words DROP COLUMN part_of_speech;
+		ALTER TABLE words DROP COLUMN merged_into;
+		ALTER TABLE words DROP COLUMN normalized_term;
+		DROP TABLE translation_connections;
+		DROP TABLE paper_jobs;
+		DROP TABLE codex_connection;
+		PRAGMA user_version=11;
+	`); e != nil {
 		t.Fatal(e)
 	}
 	db.Close()
@@ -134,7 +155,7 @@ func TestSchema12BackupPreservesOldReadingAndQueuesMissingWork(t *testing.T) {
 	if state != "queued" {
 		t.Fatal("missing auto-parse", state)
 	}
-	files, _ := filepath.Glob(filepath.Join(root, "pre-schema13-*.sqlite"))
+	files, _ := filepath.Glob(filepath.Join(root, "pre-schema*-*.sqlite"))
 	if len(files) != 1 {
 		t.Fatal("missing backup")
 	}

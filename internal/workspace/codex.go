@@ -263,23 +263,31 @@ const translatorPrompt = `你是科研论文简体中文译者。输入是数据
 首次出现且译法不确定的术语可保留英文，后续沿用一致译法。标题、摘要、邻近段落和此前译文仅用于理解上下文和统一术语。完整翻译连接后的整段，不逐页分译。`
 
 func (c *codexSession) startTranslationThread(model string) (string, error) {
+	return c.startTextThread(model, translatorPrompt)
+}
+
+func (c *codexSession) startTextThread(model, instructions string) (string, error) {
 	var result struct {
 		Thread struct {
 			ID string `json:"id"`
 		} `json:"thread"`
 	}
 	if err := c.call("thread/start", map[string]any{"cwd": c.work, "ephemeral": true, "model": model, "sandbox": "read-only",
-		"approvalPolicy": "never", "baseInstructions": translatorPrompt}, &result); err != nil {
+		"approvalPolicy": "never", "baseInstructions": instructions}, &result); err != nil {
 		return "", err
 	}
 	if result.Thread.ID == "" {
-		return "", errors.New("Codex 未创建翻译会话")
+		return "", errors.New("Codex 未创建会话")
 	}
 	return result.Thread.ID, nil
 }
 
 func (c *codexSession) translate(thread, model, effort, prompt string) (string, error) {
-	params := map[string]any{"threadId": thread, "model": model, "input": []map[string]string{{"type": "text", "text": prompt}}, "outputSchema": json.RawMessage(translationShape)}
+	return c.completeText(thread, model, effort, prompt, translationShape)
+}
+
+func (c *codexSession) completeText(thread, model, effort, prompt, schema string) (string, error) {
+	params := map[string]any{"threadId": thread, "model": model, "input": []map[string]string{{"type": "text", "text": prompt}}, "outputSchema": json.RawMessage(schema)}
 	if effort != "" {
 		params["effort"] = effort
 	}

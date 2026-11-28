@@ -1,19 +1,22 @@
 import {startPaperJobs,hasActivePaperJobs} from './PaperJobs';
 import './paper-jobs.css';
 import {BrandIcon} from './Brand';
-import {SettingsPage} from './SettingsPage';
+import {SettingsPage,allowSettingsLeave} from './SettingsPage';
 import {mergePaper} from './mergePaper';
 import {allowRemarkLeave} from './LibraryControls';
-import {HelpPage} from './WorkbenchSettings';
+import {HelpPage,useWorkbenchTheme} from './WorkbenchSettings';
 import {LiteratureGuide,markLiteratureGuideSeen,shouldOfferLiteratureGuide} from './LiteratureGuide';
 import {DailyPlanner,HomeToday,PlannerEditor} from './DailyPlanner';
 import {FocusDesk,type ResearchSource} from './Companion';
 import { enrichMetadata } from './PaperMetadata';
 import { Activity, ArrowRight, CalendarDays, CircleHelp, FlaskConical, FolderKanban, GraduationCap, House, LibraryBig, Search, Settings2, SpellCheck, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { api, message, type Paper, type Word } from './api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, message, type Paper, type Word, type WordOccurrence } from './api';
 import { Home, Library } from './Library';
 import { blankWord, WordEditor, Words } from './Notes';
+import { wordIsDue } from './EnglishReview';
+import { WorkbenchEnglish, type EnglishEntry } from './EnglishDailyStudy';
+import { useWordEnrichment } from './EnglishEnrichment';
 import { Reader } from './Reader';
 import type { AgendaItem, Project } from './Agenda';
 import { Modal } from './ui';
@@ -26,7 +29,7 @@ import { Life } from './Life';
 const navigation = [
   { label: '工作台', entries: [{ key: 'home', label: '今日工作台', Icon: House }, { key: 'planner', label: '任务日程', Icon: CalendarDays }, { key: 'projects', label: '目标与项目', Icon: FolderKanban }] },
   { label: '阅读与研究', entries: [{ key: 'library', label: '文献库', Icon: LibraryBig }, { key: 'experiments', label: '实验记录', Icon: FlaskConical }] },
-  { label: '学习与生活', entries: [{ key: 'courses', label: '课程学习', Icon: GraduationCap }, { key: 'words', label: '生词与复习', Icon: SpellCheck }, { key: 'life', label: '运动与生活', Icon: Activity }] },
+  { label: '学习与生活', entries: [{ key: 'courses', label: '课程学习', Icon: GraduationCap }, { key: 'words', label: '英语学习', Icon: SpellCheck }, { key: 'life', label: '运动与生活', Icon: Activity }] },
 ] as const;
 type Route = typeof navigation[number]['entries'][number]['key']|'help';
 
@@ -35,17 +38,21 @@ export function App() {
   const [route, setRoute] = useState<Route>('home');
   const [papers, setPapers] = useState<Paper[]>([]);
   const [words, setWords] = useState<Word[]>([]);
-  const [startReview,setStartReview]=useState(false);
+  const [englishEntry,setEnglishEntry]=useState<EnglishEntry>();
+  const violet=useWorkbenchTheme()==='violet';
+  const [englishVisit,setEnglishVisit]=useState(0);
   const [agenda,setAgenda] = useState<AgendaItem[]>([]);
   const [projects,setProjects] = useState<Project[]>([]);
   const [editingAgenda,setEditingAgenda] = useState<AgendaItem | null>(null);
   const [reader, setReader] = useState<{ id: string; page: number; review?:number; source?:ResearchSource&{token:number} }>();
   const [word, setWord] = useState<Word | null>(null);
+  const [wordFocus,setWordFocus] = useState('');
   const [settings, setSettings] = useState(false);
   const [settingsTab,setSettingsTab]=useState('general');
   const help=route==='help';
   const [command, setCommand] = useState(false);
   const [notice, setNotice] = useState('');
+  const [captured,setCaptured]=useState<{word:Word;occurrence:WordOccurrence}>();
   const [loadingError, setLoadingError] = useState('');
   const [workspaceReady,setWorkspaceReady]=useState(false);
   const [offerGuide,setOfferGuide]=useState(shouldOfferLiteratureGuide);
@@ -118,19 +125,14 @@ export function App() {
   }),[]);
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !word && !settings && !editingAgenda && !importOpen && !importResults && !guideOpen) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !word && (!settings||violet) && !editingAgenda && !importOpen && !importResults && !guideOpen) {
+        if(settings&&(document.querySelector('[role="dialog"]')||!leaveSettings()))return;
         event.preventDefault(); setCommand(value => !value);
       }
     }
     window.addEventListener('keydown',keydown);
     return () => window.removeEventListener('keydown',keydown);
-  }, [word,settings,help,editingAgenda,importOpen,importResults,guideOpen]);
-  useEffect(() => {
-    if (!notice) return;
-    const id = setTimeout(() => setNotice(''),5500);
-    return () => clearTimeout(id);
-  }, [notice]);
-
+  }, [word,settings,violet,editingAgenda,importOpen,importResults,guideOpen]);
   async function importPDF(files?: File[]) {
     if (importing) return false;
     setImporting(true);
@@ -175,10 +177,24 @@ export function App() {
     setPapers(items=>items.map(p=>p.id===saved.id?mergePaper(p,saved):p));
   }
 
-  function updateWord(saved: Word) {
+  const updateWord=useCallback((saved: Word)=>{
     setWords(previous => previous.some(word=>word.id===saved.id)
       ?previous.map(word=>word.id===saved.id&&word.revision<=saved.revision?saved:word)
       :[...previous,saved]);
+  },[]);
+  const enrichment=useWordEnrichment(updateWord);
+  const capturePhase=captured&&reader?.id===captured.occurrence.paperId?enrichment.state(captured.word,captured.occurrence):undefined;
+  const captureNotice=Boolean(capturePhase?.busy&&notice.startsWith('已收录「'));
+  useEffect(() => {
+    if (!notice||captureNotice) return;
+    const id = setTimeout(() => setNotice(''),5500);
+    return () => clearTimeout(id);
+  }, [notice,captureNotice]);
+
+  function openAISettings() {setSettingsTab('ai');setSettings(true)}
+  function savedWord(saved:Word,existing=false) {
+    updateWord(saved);setWordFocus(saved.id);setWord(null);
+    setNotice(existing?'已找到已有词条，原释义已保留':'已收录「'+saved.term+'」');
   }
 
   function open(p: Paper, page = p.page, review=false) {
@@ -195,16 +211,35 @@ export function App() {
   function saveAgenda(saved:AgendaItem) {
     setAgenda(rows => rows.some(a => a.id === saved.id) ? rows.map(a => a.id === saved.id ? saved : a) : [...rows,saved]);
   }
-  const dueCount=words.filter(v=>v.meaning.trim()&&Date.parse(v.dueAt)<=Date.now()).length;
-
+  function openEnglish(entry?:EnglishEntry,focus='') {
+    setEnglishEntry(entry);
+    setWordFocus(focus);
+    setEnglishVisit(n=>n+1);
+    setRoute('words');
+    setReader(undefined);
+  }
+  function leaveSettings() {
+    if(settings&&!allowSettingsLeave())return false;
+    setSettings(false);
+    return true;
+  }
+  function openFromNav(key:Route) {
+    if(!allowRemarkLeave()||!leaveSettings())return;
+    if(key==='words')openEnglish();
+    else {setRoute(key);setReader(undefined);}
+  }
+  const dueCount=words.filter(w=>wordIsDue(w)).length;
   return <div className="app-shell">
-    <aside className="app-nav" hidden={Boolean(reader)||settings}>
+    <aside className="app-nav" hidden={Boolean(reader)||(settings&&!violet)}>
       <div className="brand"><div className="brand-icon"><BrandIcon/></div><div><strong>知屿</strong><small>阅读、学习与每日安排</small></div></div>
-      <button className="nav-search" onClick={() => setCommand(true)}><Search size={16}/>搜索工作台 <kbd>Ctrl K</kbd></button>
-      <nav>{navigation.map(group => <section className="nav-group" key={group.label}>
-        <h2>{group.label}</h2>{group.entries.map(({ key, label, Icon }) => <button key={key} aria-current={!help && route === key ? 'page' : undefined}
-          onClick={() => { if(!allowRemarkLeave())return;setStartReview(false); setRoute(key); setReader(undefined); }}><Icon size={17}/>{label}</button>)}</section>)}</nav>
-      <div className="nav-bottom"><button onClick={() => {setSettingsTab('general');setSettings(true)}}><Settings2 size={17}/>设置</button><button aria-current={help?'page':undefined} onClick={() => {if(allowRemarkLeave())setRoute('help')}}><CircleHelp size={17}/>版本与帮助</button></div>
+      <button className="nav-search" onClick={() => {if(leaveSettings())setCommand(true)}}><Search size={16}/>搜索工作台 <kbd>Ctrl K</kbd></button>
+      <nav aria-label="工作台导航">{navigation.map(group => <section className="nav-group" key={group.label}>
+        <h2>{group.label}</h2>{group.entries.map(({ key, label, Icon }) => <button key={key} aria-current={!settings && route === key ? 'page' : undefined}
+          onClick={()=>openFromNav(key)}><Icon size={17}/>{label}</button>)}</section>)}</nav>
+      <div className="nav-bottom">
+        <button aria-current={settings?'page':undefined} onClick={() => {if(!settings){setSettingsTab('general');setSettings(true)}}}><Settings2 size={17}/>设置</button>
+        <button aria-current={!settings&&help?'page':undefined} onClick={()=>openFromNav('help')}><CircleHelp size={17}/>版本与帮助</button>
+      </div>
     </aside>
     <a className="skip-link" href="#workspace-main" onClick={event => { event.preventDefault(); document.getElementById('workspace-main')?.focus(); }}>跳到工作区</a>
     <main id="workspace-main" tabIndex={-1} className={settings?'main settings-main':reader ? 'main reader-main' : 'main'}>
@@ -213,21 +248,38 @@ export function App() {
       {settings&&<SettingsPage close={()=>setSettings(false)} initial={settingsTab} select={setSettingsTab}/>}
       <div hidden={settings} style={{height:reader?'100%':undefined}}>
       {paper && reader ? <Reader key={paper.id + '/' + reader.page} paper={paper} start={reader.page} backLabel={"返回" + navigation.flatMap(group => [...group.entries]).find(entry => entry.key === route)?.label} leave={() => { setReader(undefined); requestAnimationFrame(() => (returnFocus.current?.isConnected ? returnFocus.current : document.getElementById("workspace-main"))?.focus()); }}
-        update={updatePaper} addWord={updateWord} report={setNotice} source={reader.source} reviewRequest={reader.review} prepare={readerPrepare}/> : null}
+        update={updatePaper} addWord={(saved,occurrence,auto)=>{
+          updateWord(saved);setCaptured(auto&&occurrence?{word:saved,occurrence}:undefined);
+          if(auto)enrichment.enrich(saved,occurrence);
+        }} report={setNotice} source={reader.source} reviewRequest={reader.review} prepare={readerPrepare}/> : null}
       {(workspaceReady||help)&&<div className="workspace-content" data-page={route} hidden={Boolean(reader)||settings}>
-        {route === 'home' ? <HomeToday report={setNotice} open={()=>setRoute('planner')}>{({dates,tasks})=><Home papers={papers} open={open} navigate={()=>setRoute('library')} importPDF={()=>setImportOpen(true)} guide={workspaceReady&&offerGuide&&!papers.length&&!words.length&&!agenda.length&&!projects.length?openGuide:undefined} dates={dates} tasks={tasks} focus={<FocusDesk openTask={id=>void openTask(id).catch(err=>setNotice(message(err)))} report={setNotice}/>} shortcuts={<div className="home-shortcuts">{dueCount>0&&<button className="daily-action" onClick={()=>{setStartReview(true);setRoute('words')}}><SpellCheck size={17}/><span><small>今日复习</small><strong>{dueCount} 个词到期</strong></span><ArrowRight size={15}/></button>}</div>}/>}</HomeToday> :
+        {route === 'home' ? <HomeToday report={setNotice} open={()=>setRoute('planner')}>{({dates,tasks})=><Home
+          papers={papers} open={open} navigate={()=>setRoute('library')} importPDF={()=>setImportOpen(true)}
+          guide={workspaceReady&&offerGuide&&!papers.length&&!words.length&&!agenda.length&&!projects.length?openGuide:undefined}
+          dates={dates} tasks={tasks}
+          focus={<FocusDesk openTask={id=>void openTask(id).catch(err=>setNotice(message(err)))} report={setNotice}/>}
+          learning={violet?<WorkbenchEnglish words={words} open={openEnglish}/>:undefined}
+          shortcuts={<div className="home-shortcuts">{dueCount>0&&<button className="daily-action" onClick={()=>openEnglish('review')}><SpellCheck size={17}/><span><small>今日复习</small><strong>{dueCount} 个词到期</strong></span><ArrowRight size={15}/></button>}</div>}
+        />}</HomeToday> :
         route === 'planner' ? <DailyPlanner report={setNotice}/> :
         route === 'projects' ? <Projects projects={projects} rows={agenda} papers={papers} notes={[]}
           openPaper={open} openNote={()=>{}} report={setNotice} editTask={setEditingAgenda} onSave={p => setProjects(rows => [p,...rows.filter(v => v.id !== p.id)])}/> :
         route === 'library' ? <Library papers={papers} open={open} onUpdate={updatePaper} importPDF={() => setImportOpen(true)} dropPDF={files => void importPDF(files)} importing={importing} report={setNotice}/> :
-        route === 'words' ? <Words words={words} startReview={startReview} create={() => setWord(blankWord)} edit={setWord} source={source} reviewed={updateWord} report={setNotice}/> :
+        route === 'words' ? <Words key={englishVisit} words={words} papers={papers} entry={englishEntry} focusId={wordFocus} active={!reader&&!settings}
+          create={()=>setWord(blankWord)} enrichment={enrichment}
+          source={source} reviewed={updateWord} report={setNotice}
+          merged={(saved,other)=>{setWords(rows=>rows.filter(item=>item.id!==other).map(item=>item.id===saved.id?saved:item));setNotice('同名词条及出处已合并')}}
+          settings={openAISettings}/> :
         route === 'courses' ? <Study papers={papers} source={source}/> :
         route === 'experiments' ? <Lab projects={projects}/> : route==='life'?<Life report={setNotice}/>:<HelpPage importPaper={()=>setImportOpen(true)} library={()=>setRoute('library')} planner={()=>setRoute('planner')} replayGuide={openGuide}/>}
       </div>}
     </div></main>
     {editingAgenda && <PlannerEditor initial={editingAgenda} close={() => setEditingAgenda(null)} saved={saved => {saveAgenda(saved);setEditingAgenda(null);setNotice('安排已保存')}}/>}
-    {word && <WordEditor initial={word} close={() => setWord(null)} save={saved => { updateWord(saved); setWord(null); setNotice(word.id?'释义已保存':'生词已收录'); }}/>}
-    {notice && <div className="toast" role="status">{notice}<button className="icon" aria-label="关闭通知" onClick={() => setNotice('')}><X size={16}/></button></div>}
+    {word && <WordEditor initial={word} close={()=>setWord(null)} save={(saved,existing)=>{savedWord(saved,existing);enrichment.enrich(saved,saved.occurrences?.[0])}}/>}
+    {notice && <div className="toast" role="status">{notice}{captured&&captureNotice&&<button className="quiet" disabled={capturePhase?.stopping}
+      onClick={()=>void enrichment.cancel(captured.word,captured.occurrence)}>{capturePhase?.stopping?'正在取消…':'取消补全'}</button>}
+      {captured&&capturePhase?.cancelled&&notice.startsWith('已收录「')&&<span>已取消补全</span>}
+      <button className="icon" aria-label="关闭通知" onClick={() => setNotice('')}><X size={16}/></button></div>}
     {guideOpen&&<LiteratureGuide close={closeGuide} restoreFocus={afterGuide} importPaper={()=>{
       guideOpensImport.current=true;
       closeGuide();
@@ -241,7 +293,9 @@ export function App() {
         <span className={result.error ? 'error' : ''}>{result.error || (result.duplicate ? '文献库中已有相同 PDF' : '已导入')}</span></div>)}</div>
       <div className="form-actions"><button className="primary" onClick={() => setImportResults(null)}>完成</button></div>
     </Modal>}
-    {command && <Command papers={papers} words={words} close={() => setCommand(false)} open={p => { setCommand(false); open(p); }} showWords={() => { setCommand(false); setReader(undefined); setRoute('words'); }}/>}
+    {command && <Command papers={papers} words={words} close={() => setCommand(false)} open={p => { setCommand(false); open(p); }} showWords={id => {
+      setCommand(false);openEnglish(undefined,id);
+    }}/>}
     
 
   </div>;
@@ -266,12 +320,12 @@ async function importDropped(files:File[]) {
   return result;
 }
 
-function Command({ papers, words, close, open, showWords }: { papers: Paper[]; words: Word[]; close: () => void; open: (p: Paper) => void; showWords: () => void }) {
+function Command({ papers, words, close, open, showWords }: { papers: Paper[]; words: Word[]; close: () => void; open: (p: Paper) => void; showWords: (id:string) => void }) {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   const items = [
     ...papers.filter(p => !p.deleted).map(p => ({ id:p.id,label:p.title, type:'文献', hay:[p.title,p.authors,p.doi,...p.tags].join(' '), action:() => open(p) })),
-    ...words.map(v => ({ id:v.id,label:v.term, type:'生词', hay:v.term + ' ' + v.meaning, action:showWords })),
+    ...words.map(v => ({ id:v.id,label:v.term, type:'生词', hay:v.term + ' ' + v.meaning, action:()=>showWords(v.id) })),
   ].filter(item => q && item.hay.toLowerCase().includes(q)).slice(0,30);
   return <Modal title="搜索工作台" close={close}>
     <input className="command-input" placeholder="搜索文献或生词" aria-label="搜索工作台内容" autoFocus value={query} onChange={e => setQuery(e.target.value)}/>

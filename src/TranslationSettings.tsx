@@ -5,10 +5,11 @@ import type { CodexModel } from './ReadingRegions';
 import { Modal } from './ui';
 
 export type TranslationChoice = { connection: string; connectionRevision: number; model: string; effort: string };
-type Connection = {
+export type AIConnection = {
   id: string; name: string; kind: 'codex' | 'harness' | 'buddy' | 'api';
   revision: number; baseURL?: string; hasKey?: boolean;
 };
+type Connection = AIConnection;
 type APIForm = { id: string; name: string; baseURL: string; key: string; revision: number; clearKey: boolean };
 
 const choiceKey = 'rdnext.translation.choice';
@@ -29,6 +30,19 @@ export function readTranslationChoice(): TranslationChoice {
   }
 }
 
+export function saveTranslationChoice(choice: TranslationChoice) {
+  const profiles = JSON.parse(localStorage.getItem(connectionProfiles) || '{}');
+  localStorage.setItem(choiceKey, JSON.stringify(choice));
+  localStorage.setItem(connectionProfiles, JSON.stringify({
+    ...profiles, [choice.connection]: { model: choice.model, effort: choice.effort },
+  }));
+  if (choice.connection === 'codex') {
+    localStorage.setItem('rdnext.translation.model', choice.model);
+    localStorage.setItem('rdnext.translation.effort', choice.effort);
+  }
+  window.dispatchEvent(new Event('rdnext:translation-choice'));
+}
+
 function readSavedProfile(id: string): Pick<TranslationChoice,'model'|'effort'> | undefined {
   try {
     const profile=JSON.parse(localStorage.getItem(connectionProfiles) || '{}')[id];
@@ -40,8 +54,8 @@ function connectionDraft(existing?: Connection): APIForm {
   return { id:existing?.id || '', name:existing?.name || '', baseURL:existing?.baseURL || '', key:'', clearKey:false, revision:existing?.revision || 0 };
 }
 
-export function TranslationSettings({initial, close, save}: {
-  initial: TranslationChoice; close: () => void; save: (choice: TranslationChoice) => void;
+export function TranslationSettings({initial, close, save, title='翻译设置', shared=false}: {
+  initial: TranslationChoice; close: () => void; save: (choice: TranslationChoice) => void; title?: string; shared?: boolean;
 }) {
   const [connections,setConnections] = useState<Connection[]>([]);
   const [choice,setChoice] = useState(initial);
@@ -151,21 +165,16 @@ export function TranslationSettings({initial, close, save}: {
   function submit() {
     try {
       const next={...choice,model:choice.model.trim()};
-      localStorage.setItem(choiceKey,JSON.stringify(next));
-      const profiles=JSON.parse(localStorage.getItem(connectionProfiles) || '{}');
-      localStorage.setItem(connectionProfiles,JSON.stringify({...profiles,[next.connection]:{model:next.model,effort:next.effort}}));
-      if(next.connection==='codex'){
-        localStorage.setItem('rdnext.translation.model',next.model);
-        localStorage.setItem('rdnext.translation.effort',next.effort);
-      }
+      if(shared){save(next);return}
+      saveTranslationChoice(next);
       save(next);
     } catch(err){setError(message(err))}
   }
   const valid=Boolean(connected && choice.model.trim() && (model || manual) && !busy);
 
-  return <Modal title="翻译设置" close={close}>
+  return <Modal title={title} close={close} className={shared?'scene-model-picker':undefined}>
     <div className="form">
-      <label>翻译连接<select aria-label="翻译连接" value={choice.connection} disabled={Boolean(busy)||!connections.length} onChange={e=>selectConnection(e.target.value)}>
+      <label>{shared?'AI 连接':'翻译连接'}<select aria-label={shared?'AI 连接':'翻译连接'} value={choice.connection} disabled={Boolean(busy)||!connections.length} onChange={e=>selectConnection(e.target.value)}>
         {connections.map(option=><option key={option.id} value={option.id}>{option.name}</option>)}
       </select></label>
       <div className="codex-connection-actions">
@@ -210,7 +219,7 @@ export function TranslationSettings({initial, close, save}: {
         <div className="form-actions">
           <button className="secondary" type="button" disabled={Boolean(busy)||!connected} onClick={()=>void readModels(choice)}>{connected?.kind==='buddy'?'刷新模型列表':'重新读取'}</button>
           <button className="secondary" type="button" disabled={!valid} onClick={()=>void test()}>检查连接</button>
-          <button className="primary" type="button" disabled={!valid} onClick={submit}>保存翻译设置</button>
+          <button className="primary" type="button" disabled={!valid} onClick={submit}>{shared?'保存场景设置':'保存翻译设置'}</button>
         </div>
       </>}
       {busy&&<p className="quiet-text" role="status">{busy}</p>}

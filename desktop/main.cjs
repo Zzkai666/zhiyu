@@ -2,12 +2,14 @@ const { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell, Tray
 const { randomBytes } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { createReadStream, existsSync, statSync } = require('node:fs');
-const { writeFile } = require('node:fs/promises');
-const { resolve, join, basename, sep, isAbsolute } = require('node:path');
+const { writeFile,readFile,stat } = require('node:fs/promises');
+const { resolve, join, basename, extname, sep, isAbsolute } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createInterface } = require('node:readline');
 const { Worker } = require('node:worker_threads');
 const { requestLoopback } = require('./core-transport.cjs');
+const { englishVoices, synthesizeEnglish, stopEnglishSpeech } = require('./english-speech.cjs');
+const { atomicWrite } = require('./export-files.cjs');
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'rdnext', privileges: {
   standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true
@@ -201,8 +203,38 @@ function registerIPC() {
     await writeFile(result.filePath, contents, 'utf8');
     return true;
   });
+  const vocabularyLimit=32 * 1024 * 1024;
+  ipcMain.handle('open-vocabulary',async event=>{
+    assertSender(event);
+    const result=await dialog.showOpenDialog(window,{title:'选择词库文件',properties:['openFile'],
+      filters:[{name:'知屿词库或普通词表',extensions:['json','csv']}]});
+    const file=result.filePaths[0];
+    if(result.canceled||!file)return null;
+    const format=extname(file).slice(1).toLowerCase();
+    const item=await stat(file);
+    if(!['json','csv'].includes(format)||!item.isFile()||item.size>vocabularyLimit)throw Error('请选择不超过 32 MiB 的 JSON 或 CSV 文件');
+    const buffer=await readFile(file);
+    if(buffer.length>vocabularyLimit)throw Error('词库文件超过 32 MiB');
+    let contents;
+    try{contents=new TextDecoder('utf-8',{fatal:true}).decode(buffer)}
+    catch{throw Error('请将词库文件保存为 UTF-8 编码后重试')}
+    return {name:basename(file),format,contents};
+  });
+  ipcMain.handle('save-vocabulary',async (event,format,contents)=>{
+    assertSender(event);
+    if(!['json','csv'].includes(format)||typeof contents!=='string'||Buffer.byteLength(contents)>vocabularyLimit)throw Error('词库导出格式或大小无效');
+    const defaultPath=(format==='json'?'知屿词库备份':'知屿词表')+'.'+format;
+    const result=await dialog.showSaveDialog(window,{title:'导出词库',defaultPath,
+      filters:[{name:format.toUpperCase(),extensions:[format]}]});
+    if(result.canceled||!result.filePath)return false;
+    await atomicWrite(result.filePath,contents);
+    return true;
+  });
   ipcMain.handle('open-external',async(event,url)=>{assertSender(event);if(typeof url!=='string'||url.length>2048)throw new Error('链接无效');const parsed=new URL(url);if(!['https:','http:'].includes(parsed.protocol)||parsed.username||parsed.password)throw new Error('不支持此链接');await shell.openExternal(parsed.href)});
   ipcMain.handle('workspace-info',event=>{assertSender(event);return{directory:data}});
+  ipcMain.handle('english-voices',event=>{assertSender(event);return englishVoices()});
+  ipcMain.handle('english-speech',(event,input)=>{assertSender(event);return synthesizeEnglish(input)});
+  ipcMain.handle('english-speech-stop',event=>{assertSender(event);stopEnglishSpeech()});
   ipcMain.handle('buddy-login-open',async event=>{
     assertSender(event);
     if(process.platform!=='win32')throw Error('请在本机终端登录 CodeBuddy');
@@ -274,6 +306,7 @@ else {
 
 app.on('window-all-closed', () => {if(!island?.shouldKeepRunning())app.quit();});
 app.on('before-quit', event => {
+  stopEnglishSpeech();
   if(quitting)return;
   event.preventDefault();
   if(preparingQuit)return;

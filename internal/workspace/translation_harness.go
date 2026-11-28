@@ -314,14 +314,18 @@ func configureHarnessTranslation(peer *translationACP, model, effort string) err
 }
 
 func (p *translationACP) translate(batch preparedTranslation, continued bool) (string, error) {
-	var result struct {
-		StopReason string `json:"stopReason"`
-	}
-	var output strings.Builder
 	prompt := batch.prompt(continued)
 	if !continued {
 		prompt = translationInstructions() + "\n\n" + prompt
 	}
+	return p.completeText(prompt)
+}
+
+func (p *translationACP) completeText(prompt string) (string, error) {
+	var result struct {
+		StopReason string `json:"stopReason"`
+	}
+	var output strings.Builder
 	blocks := []map[string]string{{"type": "text", "text": prompt}}
 	if err := p.call("session/prompt", map[string]any{"sessionId": p.session, "prompt": blocks}, &result, &output); err != nil {
 		return "", err

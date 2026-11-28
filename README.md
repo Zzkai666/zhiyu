@@ -1,14 +1,16 @@
 # 知屿 · Zhiyu
 
-独立的 Windows 桌面研究工作台。当前体验版本 0.9.13。论文阅读器的「更多 → 翻译设置」支持 Codex、DeepSeek Harness、腾讯 Buddy（官方独立 CodeBuddy CLI，同账号积分）与 OpenAI 兼容的自定义 API。
+独立的 Windows 桌面研究工作台。当前版本 0.9.17。论文阅读器的「更多 → 翻译设置」支持 Codex、DeepSeek Harness、腾讯 Buddy（官方独立 CodeBuddy CLI，同账号积分）与 OpenAI 兼容的自定义 API。
 
 品牌与素材说明见 [知屿与阿知](./BRANDING-0.8.2.md)。显示名称更新，原资料目录、安装身份和业务功能保持兼容；无需重新导入已有新版资料。
 
 ## 使用
 
-在 Windows x64 上运行 `npm run package:preview` 后，可直接双击生成的 `release\知屿 0.9.13.exe`。统一安装包可用 `npm run package:win` 构建，支持按需安装桌面小岛。
+Windows x64 用户下载后可直接双击 `知屿 0.9.17.exe`。[GitHub 发布页](https://github.com/Zzkai666/zhiyu/releases/tag/v0.9.17)
 
-启动前正常退出旧版本。本版沿用 ResearchDesk Next 独立用户资料库，资料格式为 schema13。从更早的资料格式打开时，程序会先备份再升级。原 ResearchDesk 代码和资料库保持独立。开发模式可在本目录执行 npm start。
+在「设置 → 常规 → 工作台主题」中可切换暖砂、浅纸和淡紫。英语学习支持六级高频词与短语、每日新背和复习清单、专项练习、学习记录及 AI 短文测验。
+
+启动前正常退出当前版本。0.9.15 至 0.9.17 使用相同的 schema 18，可以在同一工作区切换。首次打开 schema 18 以前的资料库会先在资料目录生成 `pre-schema18-*.sqlite`，再升级。包含逐项校订状态的 JSON 词库请使用 0.9.15 或更新版本导入。可用 `--workspace=<绝对路径>` 指定独立验收目录。开发模式可在本目录执行 `npm start`。
 
 原生 Daozai 小岛保留原有主题、材质、动效与停靠方式，首次集成配置默认毛玻璃·浅。悬停展开可继续阅读、查看任务、围绕任务专注；私人待办仍保留。小岛默认在全屏应用中隐藏，沿用原组件设置。展开时两侧提供可整条点击的切换区，箭头居中，随面板高度适配，详见 [切换改进](./ISLAND-NAVIGATION-0.7.2.md)。
 
@@ -20,10 +22,14 @@
 
 早期移植范围见 [移植记录](./MIGRATION.md)，文献库实现见 [文献库工作流](./LIBRARY-WORKFLOW-0.8.1.md)。历次发布说明、阅读器改动和早期验收记录可在 [v0.9.12 的 Git 快照](https://github.com/Zzkai666/zhiyu/tree/v0.9.12) 查阅。
 
+## 英语学习开发文档
+
+英语学习升级的产品范围、数据保护与验收标准见[需求文档](./ENGLISH-LEARNING-REQUIREMENTS.md)。实施顺序、复习规则与进度见[开发计划](./ENGLISH-LEARNING-PLAN.md)。
+
 ## 运行结构
 
 - Electron 负责沙箱渲染器、窄 preload、私有协议、系统文件对话框、托盘和组件生命周期。
-- React、TypeScript、CSS、Radix Dialog 和 Lucide 构成工作台与阅读器；暖色仅沿用工作台，小岛由上游原主题绘制。
+- React、TypeScript、CSS、Radix Dialog 和 Lucide 构成工作台与阅读器。工作台支持主题切换，桌面小岛沿用上游主题。
 - Go 负责文献、阅读位置、标注、解析、译文、研究来源、专注、任务、项目、课程、生词、实验与生活记录。SQLite 位于用户数据目录的 library。可用 --workspace=<绝对路径> 指定隔离验收库。
 - Rust + egui 小岛由主程序启动，通过继承管道获取最小摘要和受限命令；无额外监听端口、不传 Go 令牌、不自动发现 AI 客户端账号、不修改独立 Daozai 的资料与快捷方式。
 - PDF.js 提取内嵌文字和字形，ONNX Runtime 独立线程运行 PP-DocLayoutV2；图、表、长公式按区域裁图。无 OCR、表格结构还原、整套 MinerU 或 Python 业务服务。
@@ -44,7 +50,7 @@ node scripts/check-product.mjs
 npm start
 ```
 
-npm run package:preview 生成开发阶段单文件体验版，npm run package:win 构建统一 NSIS 安装包；后者不能代替正式安装/卸载验收。两条入口均先构建两个组件并核对分发许可。
+`npm run package:portable` 生成单文件免安装版，`npm run package:win` 构建支持按需安装桌面小岛的 NSIS 安装包。两条入口均先构建两个组件并核对分发许可。
 
 版面模型 models/pp-doclayoutv2.onnx 的来源与校验见 [模型说明](./models/README.md)。缺少模型仍能阅读和提取内嵌文字。
 

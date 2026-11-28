@@ -1,6 +1,8 @@
 import {usePaperJobs,startPaperTranslation,retryPaperParse,controlPaperJob} from './PaperJobs';
 import {publishReadingSummary} from './PaperTaskCenter';
 import {TranslationSettings,readTranslationChoice} from './TranslationSettings';
+import { EnglishReading } from './EnglishDraft';
+import { WordCapturePreview } from './WordCapturePreview';
 import './reader-article.css';
 import './reader-comfort.css';
 import './reading-040.css';
@@ -14,8 +16,8 @@ import {focusZoom} from './ReaderFocus';
 import { ArrowLeft, ArrowRight, ArrowLeftRight, Bookmark, Type, Highlighter, Link2, List, Minus, MoreHorizontal, PanelRight, Plus, ScanLine, Underline } from 'lucide-react';
 import { useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties,type RefObject } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { api,message,type Mark,type Paper,type Rect,type Selection,type Word } from './api';
-import { captureExcerpt, selectedTerm } from './WordCapture';
+import { api,APIError,message,type Mark,type Paper,type Rect,type Selection,type Word,type WordCandidate,type WordOccurrence } from './api';
+import { captureExcerpt, selectedTerm, type WordCaptureRequest } from './WordCapture';
 import { cropOriginal,PageSurface,useVisiblePages } from './ContinuousPDF';
 import { loadPDF } from './pdf';
 import {recordPageCount} from './PaperPreview';
@@ -35,7 +37,7 @@ import { referenceIndex,type PDFDestination,type ReferenceTarget } from './Reade
 import { loadAppearance,ReaderAppearance,saveAppearance,translationStyle,type Appearance } from './ReaderAppearance';
 
 type Props={paper:Paper;start:number;backLabel:string;leave:()=>void;update:(paper:Paper)=>void;
-  addWord:(draft:Word)=>void;report:(text:string)=>void;reviewRequest?:number;source?:ResearchSource&{token:number};prepare?:RefObject<(()=>Promise<void>)|null>};
+  addWord:(draft:Word,occurrence:WordOccurrence|undefined,auto:boolean)=>void;report:(text:string)=>void;reviewRequest?:number;source?:ResearchSource&{token:number};prepare?:RefObject<(()=>Promise<void>)|null>};
 type Outline=Awaited<ReturnType<PDFDocumentProxy['getOutline']>>;
 type Tab='regions'|'review'|'marks';
 type ReviewItem=ReviewChain;
@@ -118,6 +120,10 @@ export function Reader({paper,start,backLabel,leave,update,addWord,report,review
   const [selection,setSelection]=useState<{quote:Selection;page:number;point:{x:number;y:number}}|null>(null);
   const capturePending=useRef(false);
   const [savingWord,setSavingWord]=useState(false);
+  const [capturePreview,setCapturePreview]=useState<{input:WordCaptureRequest;point:{x:number;y:number;right:number}}>();
+  const [captureCandidates,setCaptureCandidates]=useState<WordCandidate[]>([]);
+  const [captureError,setCaptureError]=useState('');
+  const [readingExercise,setReadingExercise]=useState<{text:string;page:number}>();
   const wordTerm=selection?selectedTerm(selection.quote.text):'';
   const [drawTool,setDrawTool]=useState<DrawingTool>(null);
   const [annotation,setAnnotation]=useState<{mark:MarkDraft;point:{x:number;y:number};token:number}|null>(null);
@@ -147,6 +153,11 @@ export function Reader({paper,start,backLabel,leave,update,addWord,report,review
   const [moreOpen,setMoreOpen]=useState(false);
   const moreButton=useRef<HTMLButtonElement>(null);
   const [translationChoice,setTranslationChoice]=useState(readTranslationChoice);
+  useEffect(()=>{
+    const updateChoice=()=>setTranslationChoice(readTranslationChoice());
+    window.addEventListener('rdnext:translation-choice',updateChoice);
+    return ()=>window.removeEventListener('rdnext:translation-choice',updateChoice);
+  },[]);
   const {model}=translationChoice;
   const [localTranslating,setTranslating]=useState(false);
   const [retranslating,setRetranslating]=useState('');
@@ -172,7 +183,7 @@ export function Reader({paper,start,backLabel,leave,update,addWord,report,review
   const wheelZoom=useRef<number|null>(null);
   const translationAbort=useRef<AbortController|null>(null);
   const alive=useRef(true);
-  useEffect(()=>{const changed=()=>{if(!window.getSelection()||window.getSelection()!.isCollapsed)setSelection(null)};const escape=(event:KeyboardEvent)=>{if(event.key==='Escape'){setDrawTool(null);setMarkTool(null);setSelection(null);window.getSelection()?.removeAllRanges()}};document.addEventListener('selectionchange',changed);window.addEventListener('keydown',escape);return()=>{document.removeEventListener('selectionchange',changed);window.removeEventListener('keydown',escape)}},[]);
+  useEffect(()=>{const changed=()=>{if(!window.getSelection()||window.getSelection()!.isCollapsed)setSelection(null)};const escape=(event:KeyboardEvent)=>{if(event.key==='Escape'){setDrawTool(null);setMarkTool(null);setSelection(null);window.getSelection()?.removeAllRanges();if(!capturePending.current)setCapturePreview(undefined)}};document.addEventListener('selectionchange',changed);window.addEventListener('keydown',escape);return()=>{document.removeEventListener('selectionchange',changed);window.removeEventListener('keydown',escape)}},[]);
   const base='/papers/'+paper.id;
   const visible=useVisiblePages(scroll,doc?.numPages??0);
   const pageWidth=Math.max(265,Math.min(1000,width-40))*zoom/100;
@@ -637,25 +648,48 @@ export function Reader({paper,start,backLabel,leave,update,addWord,report,review
     }catch(err){report(message(err));void refreshPlan().catch(()=>{});return false}
     finally{setChangeBusy(false)}
   }
-  async function captureSelectedWord() {
-    const target=selection;
-    if(!target||!wordTerm||capturePending.current)return;
+  async function saveSelectedWord(wordId?:string, term?:string) {
+    if(!capturePreview||capturePending.current)return;
+    const {input}=capturePreview;
     capturePending.current=true;
-    setSavingWord(true);
-    const quote=captureExcerpt(target.quote,wordTerm,groupsByPage.get(target.page)||[]);
+    setSavingWord(true);setCaptureError('');
     try {
-      const saved=await api<{word:Word;existing:boolean}>('/words/capture','POST',{
-        term:wordTerm,quote,paperId:paper.id,page:target.page,
-      });
-      addWord(saved.word);
-      setSelection(current=>current===target?null:current);
-      report(saved.existing?'这个词已从此处收录':'已收录「'+wordTerm+'」');
+      const saved=await api<{word:Word;existing:boolean;occurrenceId:string}>('/words/capture','POST',{...input,term:term||input.term,wordId});
+      const occurrence=saved.word.occurrences?.find(o=>o.id===saved.occurrenceId);
+      const matchesPreview=Boolean(occurrence&&!occurrence.context&&occurrence.quote===input.quote&&
+        (occurrence.before||'')===input.before&&(occurrence.after||'')===input.after);
+      addWord(saved.word,occurrence,matchesPreview);
+      setSelection(null);setCapturePreview(undefined);
+      window.getSelection()?.removeAllRanges();
+      scroll.current?.focus({preventScroll:true});
+      report(saved.existing?'这个词已从此处收录':'已收录「'+saved.word.term+'」');
     } catch(error) {
-      report('收词未完成：'+message(error));
+      if(error instanceof APIError&&error.data?.candidates?.length){
+        setCaptureCandidates(error.data.candidates);
+        return;
+      }
+      if(error instanceof APIError&&error.status===409&&wordId)setCaptureCandidates([]);
+      setCaptureError('收词未完成：'+message(error));
     } finally {
       capturePending.current=false;
       if(alive.current)setSavingWord(false);
     }
+  }
+
+  function captureSelectedWord() {
+    if(!selection||!wordTerm||capturePending.current)return;
+    const excerpt=captureExcerpt(selection.quote,wordTerm,groupsByPage.get(selection.page)||[]);
+    const range=window.getSelection();
+    const right=range?.rangeCount?range.getRangeAt(0).getBoundingClientRect().right:selection.point.x;
+    setCaptureCandidates([]);setCaptureError('');
+    setCapturePreview({input:{term:wordTerm,paperId:paper.id,page:selection.page,...excerpt},point:{...selection.point,right}});
+    setSelection(null);
+  }
+
+  function readSelectedEnglish() {
+    if(!selection)return;
+    setReadingExercise({text:selection.quote.text.slice(0,1800),page:selection.page});
+    setSelection(null);
   }
 
   async function toggleMark(kind:Mark['kind'],target=kind==='bookmark'?null:selection,chosenColor=color) {
@@ -669,6 +703,7 @@ export function Reader({paper,start,backLabel,leave,update,addWord,report,review
     }catch(err){report(message(err))}
   }
   function markSelection(quote:Selection|null,n:number) {
+    if(!capturePending.current)setCapturePreview(undefined);
     const box=window.getSelection()?.rangeCount?window.getSelection()!.getRangeAt(0).getBoundingClientRect():null;
     const target=quote?{quote,page:n,point:{x:box?.left??60,y:(box?.bottom??80)+8}}:null;
     setSelection(target);
@@ -910,6 +945,7 @@ export function Reader({paper,start,backLabel,leave,update,addWord,report,review
           </div>}
           {selection&&<div className="selection-box"><p>{selection.quote.text}</p><div>
             <button className="quiet" disabled={!wordTerm||savingWord} onClick={()=>void captureSelectedWord()}>收录生词</button>
+            <button className="quiet" onClick={readSelectedEnglish}>精读这句</button>
           </div></div>}
           {tab==='regions'&&<div className="reading-status">
             <div><strong>解析区块</strong><small aria-live="polite">{analyzing?'正在解析 · ':''}{plan.pages.length} / {total||'–'} 页</small></div>
@@ -1011,7 +1047,7 @@ export function Reader({paper,start,backLabel,leave,update,addWord,report,review
       <button className="primary" disabled={picked.length<2||reviewActionsBusy}
         onClick={()=>void edit({action:'join',first:picked[0].region.id,selected:picked.map(item=>item.region.id)})}>连接已选区块</button>
     </RegionPopover>}
-    {selection&&!markTool&&!drawTool&&<SelectionPalette task={()=>{setResearchSource({paperId:paper.id,page:selection.page,markId:'',markRevision:0,quote:selection.quote.text,rects:selection.quote.rects});setSelection(null)}} word={wordTerm?{save:()=>void captureSelectedWord(),busy:savingWord}:undefined} point={selection.point} choose={(kind,tone)=>{setColor(tone);void toggleMark(kind,selection,tone)}} annotate={()=>{const rect=selection.quote.rects[0];openAnnotation({kind:"note",page:selection.page,color,quote:selection.quote.text,rects:[{x:Math.min(.97,rect.x),y:Math.min(.97,rect.y),w:.025,h:.025}],comment:"",size:14,width:2},selection.point);setSelection(null);window.getSelection()?.removeAllRanges()}}/>}
+    {selection&&!markTool&&!drawTool&&<SelectionPalette task={()=>{setResearchSource({paperId:paper.id,page:selection.page,markId:'',markRevision:0,quote:selection.quote.text,rects:selection.quote.rects});setSelection(null)}} word={wordTerm?{save:captureSelectedWord,busy:savingWord}:undefined} read={wordTerm?undefined:readSelectedEnglish} point={selection.point} choose={(kind,tone)=>{setColor(tone);void toggleMark(kind,selection,tone)}} annotate={()=>{const rect=selection.quote.rects[0];openAnnotation({kind:"note",page:selection.page,color,quote:selection.quote.text,rects:[{x:Math.min(.97,rect.x),y:Math.min(.97,rect.y),w:.025,h:.025}],comment:"",size:14,width:2},selection.point);setSelection(null);window.getSelection()?.removeAllRanges()}}/>}
     {annotationImage&&<Modal title="区域截图" subtitle={"第 "+annotationImage.page+" 页"} close={()=>setAnnotationImage(null)} wide><img className="region-crop" src={annotationImage.url} alt="原文选区截图"/><button className="primary" onClick={()=>void window.desktop.savePNG("论文区域-"+annotationImage.page,annotationImage.url).then(saved=>{if(saved)report("截图已保存")}).catch(err=>report(message(err)))}>保存 PNG</button></Modal>}
     {annotation&&<AnnotationCard key={annotation.token} initial={annotation.mark} point={annotation.point} close={()=>setAnnotation(null)}
       save={saveAnnotation} remove={deleteAnnotation} locate={()=>locateAnnotation(annotation.mark)} crop={annotation.mark.kind==='area'?()=>void annotationCrop(annotation.mark):undefined}/>}
@@ -1030,6 +1066,14 @@ export function Reader({paper,start,backLabel,leave,update,addWord,report,review
     {exportOpen&&<PaperExport paper={paper} doc={doc} close={()=>setExportOpen(false)}/>}
     {colorsOpen&&<Modal title="阅读颜色设置" close={()=>setColorsOpen(false)}><ReadingColorSettings/></Modal>}
     {appearanceOpen&&<ReaderAppearance value={appearance} onChange={changeAppearance} close={()=>setAppearanceOpen(false)}/>}
+    {capturePreview&&<WordCapturePreview key={capturePreview.input.term} {...capturePreview} paperTitle={paper.title} busy={savingWord}
+      error={captureError} candidates={captureCandidates} save={(id,term)=>void saveSelectedWord(id,term)} close={()=>{
+        if(capturePending.current)return;
+        setCapturePreview(undefined);window.getSelection()?.removeAllRanges();scroll.current?.focus({preventScroll:true});
+      }}/>}
+    {readingExercise&&<Modal title="长句精读" wide close={()=>setReadingExercise(undefined)}>
+      <EnglishReading initial={readingExercise.text} paperLabel={paper.title+' · 第 '+readingExercise.page+' 页'}/>
+    </Modal>}
     {config&&<TranslationSettings initial={translationChoice} close={()=>setConfig(false)}
       save={next=>{setTranslationChoice(next);setConfig(false)}}/>}
   </div>;

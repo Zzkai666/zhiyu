@@ -221,6 +221,10 @@ type buddyTrial struct {
 }
 
 func buddyTranslate(ctx context.Context, model, effort, prompt string) (buddyTrial, error) {
+	return buddyCompleteText(ctx, model, effort, translationInstructions(), prompt)
+}
+
+func buddyCompleteText(ctx context.Context, model, effort, instructions, prompt string) (buddyTrial, error) {
 	root, err := buddyRoot()
 	if err != nil {
 		return buddyTrial{}, err
@@ -240,7 +244,7 @@ func buddyTranslate(ctx context.Context, model, effort, prompt string) (buddyTri
 	}
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--agent", "cli", "--tools", "",
 		"--strict-mcp-config", "--mcp-config", mcp, "--setting-sources", "project,local", "--max-turns", "1",
-		"--no-session-persistence", "--system-prompt", translationInstructions()}
+		"--no-session-persistence", "--system-prompt", instructions}
 	if model != "@default" {
 		args = append(args, "--model", model)
 	}

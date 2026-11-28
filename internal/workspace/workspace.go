@@ -57,21 +57,37 @@ var schema12 string
 //go:embed schema13.sql
 var schema13 string
 
-const schemaVersion = 13
+//go:embed schema14.sql
+var schema14 string
+
+//go:embed schema15.sql
+var schema15 string
+
+//go:embed schema16.sql
+var schema16 string
+
+//go:embed schema17.sql
+var schema17 string
+
+//go:embed schema18.sql
+var schema18 string
+
+const schemaVersion = 18
 const maxPDF = 200 << 20
 
 type Workspace struct {
-	root            string
-	db              *sql.DB
-	lock            *flock.Flock
-	importLock      sync.Mutex
-	readerLock      sync.Mutex
-	translationLock sync.Mutex
-	jobLock         sync.Mutex
-	focusLock       sync.Mutex
-	focusStop       chan struct{}
-	focusStopped    chan struct{}
-	closeOnce       sync.Once
+	root              string
+	db                *sql.DB
+	lock              *flock.Flock
+	importLock        sync.Mutex
+	readerLock        sync.Mutex
+	translationLock   sync.Mutex
+	englishEnrichment sync.Map
+	jobLock           sync.Mutex
+	focusLock         sync.Mutex
+	focusStop         chan struct{}
+	focusStopped      chan struct{}
+	closeOnce         sync.Once
 }
 
 func Open(root string) (*Workspace, error) {
@@ -132,7 +148,7 @@ func (w *Workspace) openDB() error {
 				return err
 			}
 		}
-		migrations := []string{schema, schema2, schema3, schema4, schema5, schema6, schema7, schema8, schema9, schema10, schema11, schema12, schema13}
+		migrations := []string{schema, schema2, schema3, schema4, schema5, schema6, schema7, schema8, schema9, schema10, schema11, schema12, schema13, schema14, schema15, schema16, schema17, schema18}
 		tx, err := w.db.Begin()
 		if err != nil {
 			return err
@@ -143,11 +159,19 @@ func (w *Workspace) openDB() error {
 				return err
 			}
 		}
+		if version < 14 {
+			if err := normalizeLegacyWords(tx); err != nil {
+				return err
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}
 	}
 	if _, err := w.db.Exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL"); err != nil {
+		return err
+	}
+	if _, err := w.db.Exec(englishLearningEventsSchema); err != nil {
 		return err
 	}
 	if err := w.interruptFocus(); err != nil {

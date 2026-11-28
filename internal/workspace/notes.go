@@ -2,10 +2,10 @@ package workspace
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 )
 
 type Note struct {
@@ -150,26 +150,48 @@ func (w *Workspace) noteHistory(rw http.ResponseWriter, r *http.Request) {
 }
 
 type Word struct {
-	ID       string `json:"id"`
-	Term     string `json:"term"`
-	Meaning  string `json:"meaning"`
-	PaperID  string `json:"paperId"`
-	Page     int    `json:"page"`
-	Quote    string `json:"quote"`
-	DueAt    string `json:"dueAt"`
-	Interval int    `json:"interval"`
-	Revision int    `json:"revision"`
+	ID                string           `json:"id"`
+	Term              string           `json:"term"`
+	NormalizedTerm    string           `json:"normalizedTerm"`
+	Meaning           string           `json:"meaning"`
+	PaperID           string           `json:"paperId"`
+	Page              int              `json:"page"`
+	Quote             string           `json:"quote"`
+	DueAt             string           `json:"dueAt"`
+	Interval          int              `json:"interval"`
+	Revision          int              `json:"revision"`
+	PartOfSpeech      string           `json:"partOfSpeech"`
+	Collocations      string           `json:"collocations"`
+	MeaningModel      string           `json:"meaningModel"`
+	PartOfSpeechModel string           `json:"partOfSpeechModel"`
+	CollocationsModel string           `json:"collocationsModel"`
+	Occurrences       []WordOccurrence `json:"occurrences"`
+	Profile           *WordProfile     `json:"profile,omitempty"`
+	Favorite          bool             `json:"favorite"`
+	PersonalNote      string           `json:"personalNote"`
+	Archived          bool             `json:"archived"`
+	LastRating        string           `json:"lastRating"`
+	FirstReviewedAt   string           `json:"firstReviewedAt,omitempty"`
 }
 
-const wordSelect = "SELECT id,term,meaning,coalesce(paper_id,''),page,quote,due_at,interval_days,revision FROM words"
+const wordSelect = `SELECT id,term,meaning,coalesce(paper_id,''),page,quote,due_at,interval_days,revision,
+	part_of_speech,collocations,meaning_model,part_of_speech_model,collocations_model,normalized_term,ai_profile,
+	favorite,personal_note,archived,coalesce((SELECT rating FROM word_review_history
+	WHERE word_id=words.id AND undone_at IS NULL ORDER BY word_revision DESC LIMIT 1),''),
+	coalesce((SELECT reviewed_at FROM word_review_history WHERE word_id=words.id AND undone_at IS NULL
+	ORDER BY word_revision LIMIT 1),'') FROM words`
 
 func scanWord(row interface{ Scan(...any) error }) (Word, error) {
 	var v Word
-	err := row.Scan(&v.ID, &v.Term, &v.Meaning, &v.PaperID, &v.Page, &v.Quote, &v.DueAt, &v.Interval, &v.Revision)
+	var profile string
+	err := row.Scan(&v.ID, &v.Term, &v.Meaning, &v.PaperID, &v.Page, &v.Quote, &v.DueAt, &v.Interval, &v.Revision, &v.PartOfSpeech, &v.Collocations, &v.MeaningModel, &v.PartOfSpeechModel, &v.CollocationsModel, &v.NormalizedTerm, &profile, &v.Favorite, &v.PersonalNote, &v.Archived, &v.LastRating, &v.FirstReviewedAt)
+	if err == nil && profile != "" {
+		err = json.Unmarshal([]byte(profile), &v.Profile)
+	}
 	return v, err
 }
 func (w *Workspace) listWords(rw http.ResponseWriter, r *http.Request) {
-	rows, err := w.db.QueryContext(r.Context(), wordSelect+" ORDER BY due_at,id")
+	rows, err := w.db.QueryContext(r.Context(), wordSelect+" WHERE merged_into IS NULL ORDER BY due_at,id")
 	if err != nil {
 		databaseError(rw, err)
 		return
@@ -188,151 +210,18 @@ func (w *Workspace) listWords(rw http.ResponseWriter, r *http.Request) {
 		databaseError(rw, err)
 		return
 	}
+	rows.Close()
+	occurrences, err := w.readOccurrences(r.Context(), "")
+	if err != nil {
+		databaseError(rw, err)
+		return
+	}
+	byWord := make(map[string][]WordOccurrence)
+	for _, occurrence := range occurrences {
+		byWord[occurrence.WordID] = append(byWord[occurrence.WordID], occurrence)
+	}
+	for index := range words {
+		words[index].Occurrences = byWord[words[index].ID]
+	}
 	respond(rw, 200, words)
-}
-func (w *Workspace) createWord(rw http.ResponseWriter, r *http.Request) {
-	var v Word
-	if !readJSON(rw, r, 64<<10, &v) {
-		return
-	}
-	v.Term = strings.TrimSpace(v.Term)
-	if v.Term == "" || len(v.Term) > 500 || len(v.Meaning) > 16000 || len(v.Quote) > 32000 {
-		fail(rw, 400, "词条内容无效")
-		return
-	}
-	var source any
-	if v.PaperID != "" {
-		if !validID(v.PaperID, 64) || v.Page < 1 || v.Page > 100000 {
-			fail(rw, 400, "词条来源无效")
-			return
-		}
-		source = v.PaperID
-	} else if v.Page != 0 || v.Quote != "" {
-		fail(rw, 400, "词条来源无效")
-		return
-	}
-	v.ID, v.DueAt, v.Interval, v.Revision = newID(), now(), 0, 1
-	res, err := w.db.ExecContext(r.Context(), `INSERT INTO words(id,term,meaning,paper_id,page,quote,due_at)
-        SELECT ?,?,?,?,?,?,? WHERE ? IS NULL OR EXISTS(SELECT 1 FROM papers WHERE id=? AND deleted_at IS NULL)`,
-		v.ID, v.Term, v.Meaning, source, v.Page, v.Quote, v.DueAt, source, source)
-	if err != nil {
-		databaseError(rw, err)
-		return
-	}
-	if count, _ := res.RowsAffected(); count != 1 {
-		fail(rw, 404, "词条来源不可用")
-		return
-	}
-	respond(rw, 201, v)
-}
-func (w *Workspace) captureWord(rw http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Term    string `json:"term"`
-		Quote   string `json:"quote"`
-		PaperID string `json:"paperId"`
-		Page    int    `json:"page"`
-	}
-	if !readJSON(rw, r, 8192, &input) {
-		return
-	}
-	input.Term = strings.TrimSpace(input.Term)
-	input.Quote = strings.TrimSpace(input.Quote)
-	if input.Term == "" || len(input.Term) > 500 || input.Quote == "" || len(input.Quote) > 6000 ||
-		!validID(input.PaperID, 64) || input.Page < 1 || input.Page > 100000 {
-		fail(rw, 400, "收词内容或来源无效")
-		return
-	}
-	ctx := r.Context()
-	// The existence check and insert are one SQLite statement, so retrying
-	// this source does not create another card or overwrite its meaning.
-	const matching = "paper_id=? AND page=? AND term=? COLLATE NOCASE AND quote=?"
-	const sourceExists = "EXISTS(SELECT 1 FROM papers WHERE id=? AND deleted_at IS NULL)"
-	existing := []any{input.PaperID, input.Page, input.Term, input.Quote, input.PaperID}
-	v, err := scanWord(w.db.QueryRowContext(ctx,
-		"INSERT INTO words(id,term,meaning,paper_id,page,quote,due_at) SELECT ?,?,'',?,?,?,? WHERE "+
-			sourceExists+" AND NOT EXISTS (SELECT 1 FROM words WHERE "+matching+
-			") RETURNING id,term,meaning,paper_id,page,quote,due_at,interval_days,revision",
-		newID(), input.Term, input.PaperID, input.Page, input.Quote, now(), input.PaperID,
-		input.PaperID, input.Page, input.Term, input.Quote))
-	if errors.Is(err, sql.ErrNoRows) {
-		v, err = scanWord(w.db.QueryRowContext(ctx, wordSelect+" WHERE "+matching+" AND "+sourceExists+" ORDER BY id LIMIT 1", existing...))
-		if errors.Is(err, sql.ErrNoRows) {
-			fail(rw, 404, "词条来源不可用")
-			return
-		}
-		if err == nil {
-			respond(rw, 200, map[string]any{"word": v, "existing": true})
-			return
-		}
-	}
-	if err != nil {
-		databaseError(rw, err)
-		return
-	}
-	respond(rw, 201, map[string]any{"word": v, "existing": false})
-}
-
-func (w *Workspace) updateWordMeaning(rw http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Meaning  string `json:"meaning"`
-		Revision int    `json:"revision"`
-	}
-	if !readJSON(rw, r, 32<<10, &input) {
-		return
-	}
-	input.Meaning = strings.TrimSpace(input.Meaning)
-	if len(input.Meaning) > 16000 {
-		fail(rw, 400, "释义过长")
-		return
-	}
-	v, err := scanWord(w.db.QueryRowContext(r.Context(),
-		"UPDATE words SET meaning=?,revision=revision+1 WHERE id=? AND revision=? "+
-			"RETURNING id,term,meaning,coalesce(paper_id,''),page,quote,due_at,interval_days,revision",
-		input.Meaning, r.PathValue("id"), input.Revision))
-	if errors.Is(err, sql.ErrNoRows) {
-		fail(rw, 409, "词条已更新，请重新打开后再保存")
-		return
-	}
-	if err != nil {
-		databaseError(rw, err)
-		return
-	}
-	respond(rw, 200, v)
-}
-
-func (w *Workspace) reviewWord(rw http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Known    bool `json:"known"`
-		Revision int  `json:"revision"`
-	}
-	if !readJSON(rw, r, 1024, &input) {
-		return
-	}
-	id := r.PathValue("id")
-	v, err := scanWord(w.db.QueryRowContext(r.Context(), wordSelect+" WHERE id=?", id))
-	if err != nil {
-		databaseError(rw, err)
-		return
-	}
-	if strings.TrimSpace(v.Meaning) == "" {
-		fail(rw, 400, "请先补充释义")
-		return
-	}
-	delay := 0
-	if input.Known {
-		delay = min(365, max(1, v.Interval*2))
-	}
-	due := time.Now().UTC().AddDate(0, 0, delay).Format("2006-01-02T15:04:05.000Z")
-	err = w.db.QueryRowContext(r.Context(), `UPDATE words SET due_at=?,interval_days=?,revision=revision+1 WHERE id=? AND revision=? RETURNING revision`,
-		due, delay, id, input.Revision).Scan(&v.Revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		fail(rw, 409, "复习记录已更新，请刷新后重试")
-		return
-	}
-	if err != nil {
-		databaseError(rw, err)
-		return
-	}
-	v.DueAt, v.Interval = due, delay
-	respond(rw, 200, v)
 }

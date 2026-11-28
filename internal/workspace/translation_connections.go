@@ -229,6 +229,10 @@ func (v apiTranslationConnection) models(ctx context.Context) ([]CodexModel, err
 }
 
 func (v apiTranslationConnection) translate(ctx context.Context, model, effort, prompt string) (string, error) {
+	return v.completeText(ctx, model, effort, translationInstructions(), prompt)
+}
+
+func (v apiTranslationConnection) completeText(ctx context.Context, model, effort, instructions, prompt string) (string, error) {
 	var out struct {
 		Choices []struct {
 			Finish  string `json:"finish_reason"`
@@ -239,7 +243,7 @@ func (v apiTranslationConnection) translate(ctx context.Context, model, effort, 
 	}
 	request := map[string]any{
 		"model": model, "stream": false,
-		"messages": []map[string]string{{"role": "system", "content": translationInstructions()}, {"role": "user", "content": prompt}},
+		"messages": []map[string]string{{"role": "system", "content": instructions}, {"role": "user", "content": prompt}},
 	}
 	if effort != "" {
 		request["reasoning_effort"] = effort
